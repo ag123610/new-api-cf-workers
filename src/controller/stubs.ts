@@ -716,22 +716,9 @@ export async function deleteStaleSystemInstance(c: AppContext) {
   return ok(c, true);
 }
 
-// ---- Data / groups / vendors / models meta / tasks / mj ----
-export async function getAllQuotaDates(c: AppContext) {
-  return ok(c, []);
-}
-export async function getQuotaDatesByUser(c: AppContext) {
-  return ok(c, []);
-}
-export async function getUserQuotaDates(c: AppContext) {
-  return ok(c, []);
-}
-export async function getAllFlowQuotaDates(c: AppContext) {
-  return ok(c, []);
-}
-export async function getUserFlowQuotaDates(c: AppContext) {
-  return ok(c, []);
-}
+// ---- Groups / vendors / models meta / tasks / mj ----
+// The data-dashboard endpoints used to be stubs here; they are implemented in
+// controller/usedata.ts.
 export async function getGroups(c: AppContext) {
   const opts = await loadOptions(c.env);
   let ratio: Record<string, number> = { default: 1 };

@@ -13,6 +13,7 @@ import * as token from '../controller/token';
 import * as channel from '../controller/channel';
 import * as option from '../controller/option';
 import * as log from '../controller/log';
+import * as usedata from '../controller/usedata';
 import * as redemption from '../controller/redemption';
 import * as phone from '../controller/phone';
 import * as stubs from '../controller/stubs';
@@ -315,13 +316,13 @@ apiRouter.get('/system-info/instances', rootAuth, stubs.listSystemInstances);
 apiRouter.delete('/system-info/stale-instances', rootAuth, stubs.deleteStaleSystemInstances);
 apiRouter.delete('/system-info/instances/:node_name', rootAuth, stubs.deleteStaleSystemInstance);
 
-// data
-apiRouter.get('/data', adminAuth, stubs.getAllQuotaDates);
-apiRouter.get('/data/', adminAuth, stubs.getAllQuotaDates);
-apiRouter.get('/data/users', adminAuth, stubs.getQuotaDatesByUser);
-apiRouter.get('/data/self', userAuth, stubs.getUserQuotaDates);
-apiRouter.get('/data/flow', adminAuth, stubs.getAllFlowQuotaDates);
-apiRouter.get('/data/flow/self', userAuth, stubs.getUserFlowQuotaDates);
+// data — the dashboard's charts, aggregated from `logs` (see model/usedata.ts)
+apiRouter.get('/data', adminAuth, usedata.getAllQuotaDates);
+apiRouter.get('/data/', adminAuth, usedata.getAllQuotaDates);
+apiRouter.get('/data/users', adminAuth, usedata.getQuotaDatesByUser);
+apiRouter.get('/data/self', userAuth, usedata.getUserQuotaDates);
+apiRouter.get('/data/flow', adminAuth, usedata.getAllFlowQuotaDates);
+apiRouter.get('/data/flow/self', userAuth, usedata.getUserFlowQuotaDates);
 
 // group / prefill — frontend often omits trailing slash
 apiRouter.get('/group', adminAuth, stubs.getGroups);

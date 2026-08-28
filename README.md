@@ -30,6 +30,8 @@ disagree, and bills each call against per-user and per-token quotas.
   generation.
 - **Quotas** per user and per token, ratio-based or flat per-request pricing, with
   a consume log the dashboard renders.
+- **Usage dashboard**: per-model and per-user charts plus the group→model→channel
+  flow view, aggregated from the consume log on demand.
 - **Channels** with priority/weight routing, model mapping, per-group ratios,
   automatic disable of a channel whose key the provider rejects, and fallback to
   the next channel on failure.
@@ -198,6 +200,22 @@ Implemented differently on purpose:
 - **No Redis or long-lived process cache.** Options are cached in-memory for three
   seconds per isolate; everything else reads D1. Copying the Go project's caching
   would exhaust the free tier's write budget.
+- **Dashboard charts are computed from `logs` on demand.** The Go project folds
+  every settled request into an in-memory map and has a background goroutine flush
+  it to a second `quota_data` table. Workers has no process to run that flusher, so
+  the fold would have to be written per request — one more indexed row on top of
+  the eleven a relay call already writes, costing about a fifth of the daily
+  ceiling. Reads are the plentiful resource here (5,000,000/day), so the same
+  aggregates are grouped out of the consume log when someone opens the page.
+  `token_id` and `node_name` are the only columns that cannot come from the log;
+  the dashboard's own fallbacks cover both.
+- **A disconnected stream is billed for the whole answer.** The Go project watches
+  the request context and closes the upstream body the moment a client hangs up, so
+  the provider stops generating. Workers delivers no such notice — neither
+  `request.signal` nor the response stream's `cancel()` fires, both measured
+  against a live deployment — so the relay drains the upstream to the end and
+  charges what it produced. `waitUntil` caps how long that can take: an answer
+  still generating 30 seconds after the caller left loses its log row.
 
 Not implemented:
 

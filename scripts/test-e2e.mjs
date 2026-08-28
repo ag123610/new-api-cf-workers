@@ -1317,7 +1317,57 @@ await test('a stream abandoned mid-answer is still billed and logged', async () 
   );
 });
 
-console.log(`
-${passed} passed, ${failed} failed
-`);
+await test('the data dashboard reports the traffic the logs recorded', async () => {
+  // These five endpoints used to be stubs returning [], so every chart on the
+  // dashboard was empty however much traffic had gone through. They are now
+  // aggregated from `logs`; this pins that a request just made shows up in them.
+  const now = Math.floor(Date.now() / 1000);
+  const start = now - 86400;
+  const range = `start_timestamp=${start}&end_timestamp=${now}`;
+  const get = async (path) => {
+    const r = await j(await fetch(`${WORKER}${path}?${range}`, { headers: auth() }));
+    assert.ok(r.body?.success, `${path}: ${r.raw.slice(0, 200)}`);
+    assert.ok(Array.isArray(r.body.data), `${path} did not return an array`);
+    return r.body.data;
+  };
+
+  const byModel = await get('/api/data');
+  assert.ok(byModel.length > 0, 'no per-model rows for a window with traffic in it');
+  const sample = byModel[0];
+  // The hour bucket the Go writer applies at insert time is applied in the
+  // GROUP BY here, so every created_at must land exactly on an hour.
+  assert.equal(sample.created_at % 3600, 0, `not an hour bucket: ${sample.created_at}`);
+  assert.ok(sample.count > 0 && sample.quota > 0, `empty totals: ${JSON.stringify(sample)}`);
+  assert.ok(sample.token_used > 0, `token_used missing: ${JSON.stringify(sample)}`);
+
+  const byUser = await get('/api/data/users');
+  assert.ok(byUser.length > 0, 'no per-user rows');
+  assert.ok(byUser[0].username, 'per-user row carries no username');
+
+  const self = await get('/api/data/self');
+  assert.ok(self.length > 0, 'no rows for the caller');
+
+  const flow = await get('/api/data/flow');
+  assert.ok(flow.length > 0, 'no flow rows');
+  assert.ok(flow[0].use_group, 'flow row has no group, which the chart keys on');
+  assert.ok(flow[0].channel_name, 'flow row was not given a channel label');
+
+  const flowSelf = await get('/api/data/flow/self');
+  assert.ok(flowSelf.length > 0, 'no flow rows for the caller');
+  // The self view is deliberately the common-user view, whoever asks for it.
+  assert.equal(
+    flowSelf[0].channel_id,
+    undefined,
+    'the self flow view must not expose which channel served the request'
+  );
+});
+
+await test('a flow query with no time range is refused', async () => {
+  // Unbounded, it would scan the whole logs table. The Go controller rejects it
+  // for the same reason.
+  const r = await j(await fetch(`${WORKER}/api/data/flow`, { headers: auth() }));
+  assert.equal(r.body?.success, false, `an unbounded flow query was accepted: ${r.raw.slice(0, 200)}`);
+});
+
+console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);
