@@ -1,0 +1,7 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "new-api-fake-upstream",
+  "main": "fake-upstream.worker.mjs",
+  "compatibility_date": "2026-05-01",
+  "workers_dev": true
+}

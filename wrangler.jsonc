@@ -1,0 +1,60 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "new-api-js",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-05-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    // Shown in the dashboard header and on the login page.
+    "SYSTEM_NAME": "New API",
+    // Quota units per US dollar; only affects how balances are displayed.
+    "QUOTA_PER_UNIT": "500000",
+    // Starting balance for a newly registered user, in quota units.
+    "DEFAULT_QUOTA": "0",
+    // PBKDF2 rounds for password hashing. The Workers Free plan allows 10ms CPU
+    // per request, and a login at 10000 rounds peaks around 20ms — which the
+    // runtime tolerates but will not if you raise this much further.
+    "PBKDF2_ITERATIONS": "10000"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      // Replace database_id with the id `wrangler d1 create` prints for you.
+      // The name may stay as-is; only the id has to match your account.
+      "database_name": "new-api-db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      // Replace with the id `wrangler kv namespace create KV` prints.
+      "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+    }
+  ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/v1/*",
+      "/v1beta/*",
+      "/pg/*",
+      "/mj/*",
+      "/suno/*",
+      "/kling/*",
+      "/jimeng/*",
+      // Only the OpenAI-compatible billing endpoints are server-side. The rest
+      // of /dashboard/* belongs to the SPA router, and sending those to the
+      // Worker made every deep link (a bookmark or hard refresh of
+      // /dashboard/overview) answer with a JSON 404 instead of the app.
+      "/dashboard/billing/*"
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+# Local secrets for `wrangler dev`. Copy to `.dev.vars` and fill in.
+# For a deployed Worker these are set with `wrangler secret put NAME` instead —
+# never commit the real values.
+
+# Signs session JWTs. Minimum 16 characters; the Worker refuses to issue a login
+# token without it. Generate one with:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+SESSION_SECRET=replace-me-with-32-random-bytes-hex
+
+# Encrypts channel API keys at rest in D1. Same generator as above.
+# Changing this makes every stored channel key unreadable, so set it once.
+CRYPTO_SECRET=replace-me-with-a-different-32-random-bytes-hex
+
+# Local end-to-end tests only: allows a channel whose base_url points at
+# 127.0.0.1, so scripts/fake-upstream.mjs can stand in for a provider.
+# Leave this unset in production — it disables an SSRF guard.
+# ALLOW_PRIVATE_UPSTREAM=1

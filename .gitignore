@@ -1,0 +1,31 @@
+node_modules/
+.wrangler/
+dist/
+.test-build/
+
+# Secrets and local state — never commit these.
+.dev.vars
+.dev.vars.local
+.secrets.tmp.json
+cookies.txt
+at.txt
+newapi密码.txt
+.tmp/
+
+# Local build / test artifacts
+.fake-pages/
+.bench/
+fetch-public.failed
+.playwright-cli/
+*.log
+dev.log
+
+# A deployment's own resource ids live here; the committed file is
+# wrangler.jsonc, which ships placeholders instead.
+wrangler.local.jsonc
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

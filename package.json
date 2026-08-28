@@ -1,0 +1,36 @@
+{
+  "name": "new-api-js-cloudflare-workers",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "New API — AI API gateway rewritten in TypeScript for Cloudflare Workers",
+  "license": "AGPL-3.0",
+  "scripts": {
+    "dev": "node scripts/wrangler.mjs dev",
+    "deploy": "node scripts/wrangler.mjs deploy",
+    "types": "node scripts/wrangler.mjs types",
+    "db:migrate:local": "node scripts/wrangler.mjs d1 migrations apply new-api-db --local",
+    "db:migrate:remote": "node scripts/wrangler.mjs d1 migrations apply new-api-db --remote",
+    "fetch:web": "bash scripts/fetch-public.sh pubfiles.txt",
+    "test:convert": "node scripts/test-convert.mjs",
+    "test:e2e": "node scripts/test-e2e.mjs",
+    "fake:upstream": "node scripts/fake-upstream.mjs",
+    "audit:routes": "node scripts/audit-routes.mjs",
+    "patch:web": "node scripts/patch-public.mjs",
+    "check": "tsc --noEmit && node scripts/audit-routes.mjs"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "hono": "^4.9.7",
+    "jose": "^6.0.12",
+    "nanoid": "^5.1.5"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250823.0",
+    "typescript": "^5.9.2",
+    "wrangler": "^4.32.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

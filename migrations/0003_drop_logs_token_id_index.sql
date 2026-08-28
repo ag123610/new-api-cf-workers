@@ -1,0 +1,13 @@
+-- Drop the index on logs.token_id.
+--
+-- No query ever filtered on that column: the log list narrows a token by
+-- token_name (see listLogs in src/model/log.ts), and token names are chosen to
+-- be distinct. The index therefore bought nothing while charging one extra
+-- indexed row write on every single log insert — on the Workers/D1 free plan
+-- the binding constraint is rows written per day (100k), so that write is what
+-- actually limits how many API calls a day the deployment can serve.
+--
+-- The column itself stays. It is NOT NULL DEFAULT 0, so once unindexed it costs
+-- nothing beyond the table row that is written anyway, and keeping it means
+-- `SELECT *` keeps returning the same shape to the dashboard.
+DROP INDEX IF EXISTS idx_logs_token_id;
