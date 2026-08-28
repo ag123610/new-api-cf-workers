@@ -1,4 +1,7 @@
 {
+  // Copy this to wrangler.jsonc, then fill in the two ids below. wrangler.jsonc
+  // is gitignored so your account's resource ids never reach the repo.
+  //   cp wrangler.example.jsonc wrangler.jsonc
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "new-api-js",
   "main": "src/index.ts",

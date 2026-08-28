@@ -47,12 +47,16 @@ npm install
 npx wrangler login
 ```
 
-**1. Create the two resources.** Each command prints an id.
+**1. Create your config and the two resources.** Each create command prints an id.
 
 ```bash
+cp wrangler.example.jsonc wrangler.jsonc
 npx wrangler d1 create new-api-db
 npx wrangler kv namespace create KV
 ```
+
+`wrangler.jsonc` is gitignored, so your account's resource ids stay out of the
+repo if you fork this.
 
 **2. Put those ids in `wrangler.jsonc`**, replacing
 `REPLACE_WITH_YOUR_D1_DATABASE_ID` and `REPLACE_WITH_YOUR_KV_NAMESPACE_ID`. While

@@ -20,9 +20,9 @@ fetch-public.failed
 *.log
 dev.log
 
-# A deployment's own resource ids live here; the committed file is
-# wrangler.jsonc, which ships placeholders instead.
-wrangler.local.jsonc
+# A deployment's own resource ids live in wrangler.jsonc; the committed template
+# is wrangler.example.jsonc.
+wrangler.jsonc
 
 # Editor / OS noise
 .DS_Store
