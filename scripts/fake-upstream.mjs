@@ -36,6 +36,22 @@ const server = createServer((req, res) => {
     console.log(`  <- ${req.method} ${url.pathname}${body?.stream ? ' (stream)' : ''}`);
     const out = handle({ path: url.pathname, headers, body });
 
+    if (out.sseFrames) {
+      // Paced stream: one frame per tick, so a client can disconnect part way
+      // through and the relay's handling of that can be observed.
+      res.writeHead(out.status, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      let i = 0;
+      const tick = () => {
+        if (res.writableEnded || i >= out.sseFrames.length) return res.end();
+        res.write(out.sseFrames[i++]);
+        setTimeout(tick, out.frameDelayMs ?? 100);
+      };
+      return tick();
+    }
     if (out.sse) {
       res.writeHead(out.status, {
         'Content-Type': 'text/event-stream',

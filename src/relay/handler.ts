@@ -1093,134 +1093,255 @@ export async function relayRequest(c: AppContext, format: RelayFormat = 'openai'
           }
         };
 
-        const stream = new ReadableStream({
-          async pull(controller) {
-            const { done, value } = await reader.read();
-            if (done) {
-              // A stream whose last frame has no trailing newline leaves that
-              // frame in the line buffer, so it has to be inspected here or its
-              // usage is lost. The Responses API's terminating
-              // `response.completed` is exactly that frame, which is why a
-              // /v1/responses call was billed from the estimate instead of the
-              // real counts.
-              if (pending) {
-                const line = pending.trim();
-                if (line.startsWith('data:')) {
-                  const data = line.slice(5).trim();
-                  if (data && data !== '[DONE]' && data.includes('"usage":{')) readUsage(data);
-                }
-                // Only the filtering path owes these bytes to the caller; the
-                // verbatim path already forwarded them.
-                if (filtering) controller.enqueue(encoder.encode(pending));
-                pending = '';
-              }
-              const tail = toClaude?.end() ?? toOpenAI?.end() ?? '';
-              if (tail) controller.enqueue(encoder.encode(tail));
-              const conv = toClaude ?? toOpenAI;
-              if (conv) {
-                // A converting stream consumes the frames itself, so readUsage
-                // never sees them — take every count from the converter, which
-                // tracks the cache buckets as it parses.
-                usage.prompt = conv.usage.prompt || usage.prompt;
-                usage.completion = conv.usage.completion || usage.completion;
-                usage.cacheRead = conv.usage.cacheRead || usage.cacheRead;
-                usage.cacheWrite = conv.usage.cacheWrite || usage.cacheWrite;
-                usage.cacheWrite5m = conv.usage.cacheWrite5m || usage.cacheWrite5m;
-                usage.cacheWrite1h = conv.usage.cacheWrite1h || usage.cacheWrite1h;
-                if (conv.usage.webSearchRequests) {
-                  usage.toolCalls = {
-                    ...usage.toolCalls,
-                    [TOOL_WEB_SEARCH]: conv.usage.webSearchRequests,
-                  };
-                }
-              }
-              try {
-                await settleQuota(c, {
-                  model,
-                  channel: ch,
-                  group,
-                  usage: {
-                    ...usage,
-                    // Only substitute when the upstream reported nothing: a
-                    // hardcoded number here billed every stream the same
-                    // regardless of how much was actually generated.
-                    completion: usage.completion || estimateTokensFromChars(streamedChars),
-                  },
-                  useTimeMs: Date.now() - started,
-                  firstByteMs: firstByteAt != null ? firstByteAt - started : null,
-                  isStream: true,
-                  preConsumed: preEstimate,
-                });
-              } catch { /* ignore billing errors after stream */ }
-              controller.close();
-              return;
-            }
+        // Forwarding is push-based rather than pull-based, and the loop that
+        // fills it runs to completion on its own, registered with waitUntil so it
+        // outlives the response it is filling. This mirrors the Go port, where a
+        // scanner goroutine drains the upstream into a buffered channel
+        // independently of the client, and the caller settles unconditionally
+        // once that goroutine has joined (StreamScannerHandler → OaiStreamHandler
+        // → PostTextConsumeQuota).
+        //
+        // The old code made this a `ReadableStream.pull`, which the CLIENT
+        // drives: an SDK that stops reading once it has seen the terminating
+        // frame — the normal behaviour of the OpenAI and Anthropic clients —
+        // never triggered the last iteration, so the request that had already run
+        // upstream was never billed and never written to the log. It also awaited
+        // each write, which never settles once nobody is draining the stream.
+        let ctl: ReadableStreamDefaultController<Uint8Array> | null = null;
+        let clientGone = false;
+        let markGone: () => void = () => {};
+        const clientLeft = new Promise<void>((resolve) => {
+          markGone = () => {
+            clientGone = true;
+            resolve();
+          };
+        });
+        // Three ways a departed caller might announce itself, none of which
+        // Workers actually delivers for a mid-stream disconnect — all three were
+        // measured against the deployment and never fired. They stay wired up
+        // because they cost nothing and any of them working is an improvement:
+        // the AbortSignal (stays `aborted: false` throughout), the stream's own
+        // `cancel()`, and backpressure (the runtime keeps draining the queue
+        // after the caller is gone, so `desiredSize` never falls far behind).
+        //
+        // The consequence is a real and deliberate divergence from the Go port:
+        // it watches `c.Request.Context().Done()` and closes the upstream body
+        // the moment the client hangs up, so the provider stops generating for a
+        // request nobody wants. Here that notice never arrives, so the loop
+        // drains the upstream to its end and bills the whole answer. What that
+        // costs is bounded by `waitUntil`, which Cloudflare cuts off 30 seconds
+        // after the caller disconnects: an answer still generating past that
+        // point loses its log row. Nothing cheaper is available on the Free plan
+        // (the documented alternative is Queues, which is paid).
+        const clientSignal: AbortSignal | undefined = c.req.raw.signal;
+        if (clientSignal) {
+          if (clientSignal.aborted) markGone();
+          else clientSignal.addEventListener('abort', () => markGone(), { once: true });
+        }
+        const STREAM_HIGH_WATER_BYTES = 64 * 1024;
+        // Slack beyond the high-water mark before forwarding is abandoned. Only a
+        // memory bound: large enough that a merely slow client is never mistaken
+        // for a departed one.
+        const STREAM_BACKLOG_LIMIT_BYTES = 512 * 1024;
+        const readable = new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              ctl = controller;
+            },
+            cancel() {
+              markGone();
+            },
+          },
+          new ByteLengthQueuingStrategy({ highWaterMark: STREAM_HIGH_WATER_BYTES })
+        );
+        const send = (bytes: Uint8Array) => {
+          if (clientGone || !ctl) return;
+          try {
+            ctl.enqueue(bytes);
+            if ((ctl.desiredSize ?? 0) < -STREAM_BACKLOG_LIMIT_BYTES) markGone();
+          } catch {
+            markGone();
+          }
+        };
 
-            const chunk = decoder.decode(value, { stream: true });
-            const chars = countStreamedChars(chunk);
-            if (chars > 0) {
-              streamedChars += chars;
-              if (firstByteAt == null) firstByteAt = Date.now();
-            }
-            if (toClaude || toOpenAI) {
-              const out = toClaude ? toClaude.push(chunk) : toOpenAI!.push(chunk);
-              if (out) controller.enqueue(encoder.encode(out));
-              return;
-            }
+        const readNext = (): Promise<{ done: boolean; value?: Uint8Array }> =>
+          Promise.race([
+            reader.read(),
+            // Only reached if a disconnect actually got reported (see above); the
+            // `finally` then closes the upstream body, which is the Go port's
+            // client_gone behaviour. The usage frame an upstream sends last is
+            // lost in that case, which is what the measured-characters fallback
+            // in settleQuota covers: the caller is billed for what did reach them
+            // rather than for nothing at all.
+            clientLeft.then(() => ({ done: true, value: undefined })),
+          ]);
 
-            // Passthrough. Two things happen per chunk: usage is read out of the
-            // completed lines for billing, and the frames go to the caller.
-            //
-            // `pending` holds the trailing partial line so a frame split across a
-            // chunk boundary is still inspected as one piece.
-            pending += chunk;
-            const lines = pending.split('\n');
-            pending = lines.pop() ?? '';
-            let forward = '';
-            for (const raw of lines) {
-              const line = raw.trim();
+        const pump = async () => {
+          try {
+            for (;;) {
+              const { done, value } = await readNext();
+              if (done || !value) break;
+              onChunk(value);
+            }
+            // A stream whose last frame has no trailing newline leaves that
+            // frame in the line buffer, so it has to be inspected here or its
+            // usage is lost. The Responses API's terminating
+            // `response.completed` is exactly that frame, which is why a
+            // /v1/responses call was billed from the estimate instead of the
+            // real counts.
+            if (pending) {
+              const line = pending.trim();
               if (line.startsWith('data:')) {
                 const data = line.slice(5).trim();
-                // `"usage":null` on every frame is normal for some upstreams, so
-                // a plain substring test matches constantly. Requiring the object
-                // form keeps the parse off the hot path: a reasoning model emits
-                // dozens of content frames and only one carries real usage, and
-                // parsing all of them twice per frame overran the Free plan's
-                // 10ms CPU budget — the runtime then killed the Worker mid-stream
-                // and clients saw the stream end without its terminator.
-                if (data && data !== '[DONE]' && data.includes('"usage":{')) {
-                  readUsage(data);
-                  // The usage-only frame the relay asked for on the caller's
-                  // behalf is not part of the stream they requested, so it is
-                  // dropped. OpenAI marks it with an empty choices array; a frame
-                  // that also carries content is forwarded untouched.
-                  if (injectedStreamUsage && isUsageOnlyFrame(data)) continue;
-                }
+                if (data && data !== '[DONE]' && data.includes('"usage":{')) readUsage(data);
               }
-              if (filtering) forward += raw + '\n';
+              // Only the filtering path owes these bytes to the caller; the
+              // verbatim path already forwarded them.
+              if (filtering) send(encoder.encode(pending));
+              pending = '';
             }
-            if (filtering) {
-              // A frame may have been removed, so the reassembled text is the only
-              // correct thing to send. Anything still in `pending` goes out with
-              // the next chunk, or from the flush when the stream ends.
-              if (forward) controller.enqueue(encoder.encode(forward));
-            } else {
-              // Nothing can be filtered on this stream, so forward the upstream's
-              // own bytes verbatim. Rebuilding them from split lines would be a
-              // silent rewrite — and would lose whatever sat in `pending` when the
-              // stream ended, which is exactly what truncated a Responses stream's
-              // terminating `response.completed` frame.
-              controller.enqueue(value);
+            const tail = toClaude?.end() ?? toOpenAI?.end() ?? '';
+            if (tail) send(encoder.encode(tail));
+            const conv = toClaude ?? toOpenAI;
+            if (conv) {
+              // A converting stream consumes the frames itself, so readUsage
+              // never sees them — take every count from the converter, which
+              // tracks the cache buckets as it parses.
+              usage.prompt = conv.usage.prompt || usage.prompt;
+              usage.completion = conv.usage.completion || usage.completion;
+              usage.cacheRead = conv.usage.cacheRead || usage.cacheRead;
+              usage.cacheWrite = conv.usage.cacheWrite || usage.cacheWrite;
+              usage.cacheWrite5m = conv.usage.cacheWrite5m || usage.cacheWrite5m;
+              usage.cacheWrite1h = conv.usage.cacheWrite1h || usage.cacheWrite1h;
+              if (conv.usage.webSearchRequests) {
+                usage.toolCalls = {
+                  ...usage.toolCalls,
+                  [TOOL_WEB_SEARCH]: conv.usage.webSearchRequests,
+                };
+              }
             }
-          },
-          cancel() {
-            reader.cancel();
-            userModel.refundUserQuota(c.env, userId, preEstimate);
-          },
-        });
+          } finally {
+            // Closing the upstream body comes first, and unconditionally. The Go
+            // port does the same in its cleanup(): on a client disconnect it
+            // closes resp.Body so the provider stops generating tokens for a
+            // request nobody is listening to. Fire-and-forget because a severed
+            // subrequest can leave this pending, and settlement must not wait on
+            // it.
+            reader.cancel().catch(() => {
+              /* upstream already finished */
+            });
+            // Settling lives in `finally` so it runs on every exit — a stream
+            // that completed, an upstream that died mid-answer, or a caller that
+            // hung up. Whatever the upstream generated is billed and logged;
+            // skipping it is what let a request hold the account's quota and
+            // appear nowhere in the log. The Go port likewise settles after its
+            // scanner returns, whatever the reason it returned.
+            try {
+              await settleQuota(c, {
+                model,
+                channel: ch,
+                group,
+                usage: {
+                  ...usage,
+                  // Only substitute when the upstream reported nothing: a
+                  // hardcoded number here billed every stream the same
+                  // regardless of how much was actually generated. Mirrors the Go
+                  // port's ResponseText2Usage fallback for a stream that carried
+                  // no usage of its own.
+                  completion: usage.completion || estimateTokensFromChars(streamedChars),
+                },
+                useTimeMs: Date.now() - started,
+                firstByteMs: firstByteAt != null ? firstByteAt - started : null,
+                isStream: true,
+                preConsumed: preEstimate,
+              });
+            } catch {
+              /* ignore billing errors after stream */
+            }
+            if (!clientGone) {
+              try {
+                ctl?.close();
+              } catch {
+                /* caller went away between the check and the close */
+              }
+            }
+          }
+        };
+
+        const onChunk = (value: Uint8Array) => {
+          const chunk = decoder.decode(value, { stream: true });
+          const chars = countStreamedChars(chunk);
+          if (chars > 0) {
+            streamedChars += chars;
+            if (firstByteAt == null) firstByteAt = Date.now();
+          }
+          if (toClaude || toOpenAI) {
+            const out = toClaude ? toClaude.push(chunk) : toOpenAI!.push(chunk);
+            if (out) send(encoder.encode(out));
+            return;
+          }
+
+          // Passthrough. Two things happen per chunk: usage is read out of the
+          // completed lines for billing, and the frames go to the caller.
+          //
+          // `pending` holds the trailing partial line so a frame split across a
+          // chunk boundary is still inspected as one piece.
+          pending += chunk;
+          const lines = pending.split('\n');
+          pending = lines.pop() ?? '';
+          let forward = '';
+          for (const raw of lines) {
+            const line = raw.trim();
+            if (line.startsWith('data:')) {
+              const data = line.slice(5).trim();
+              // `"usage":null` on every frame is normal for some upstreams, so
+              // a plain substring test matches constantly. Requiring the object
+              // form keeps the parse off the hot path: a reasoning model emits
+              // dozens of content frames and only one carries real usage, and
+              // parsing all of them twice per frame overran the Free plan's
+              // 10ms CPU budget — the runtime then killed the Worker mid-stream
+              // and clients saw the stream end without its terminator.
+              if (data && data !== '[DONE]' && data.includes('"usage":{')) {
+                readUsage(data);
+                // The usage-only frame the relay asked for on the caller's
+                // behalf is not part of the stream they requested, so it is
+                // dropped. OpenAI marks it with an empty choices array; a frame
+                // that also carries content is forwarded untouched.
+                if (injectedStreamUsage && isUsageOnlyFrame(data)) continue;
+              }
+            }
+            if (filtering) forward += raw + '\n';
+          }
+          if (filtering) {
+            // A frame may have been removed, so the reassembled text is the only
+            // correct thing to send. Anything still in `pending` goes out with
+            // the next chunk, or from the flush when the stream ends.
+            if (forward) send(encoder.encode(forward));
+          } else {
+            // Nothing can be filtered on this stream, so forward the upstream's
+            // own bytes verbatim. Rebuilding them from split lines would be a
+            // silent rewrite — and would lose whatever sat in `pending` when the
+            // stream ended, which is exactly what truncated a Responses stream's
+            // terminating `response.completed` frame.
+            send(value);
+          }
+        };
+
+        // The pump keeps running after the response is returned, so it is handed
+        // to the runtime rather than awaited. Without waitUntil the Worker can be
+        // torn down the moment the caller disconnects, taking the unsettled
+        // request with it. `executionCtx` throws when there is no Workers runtime
+        // behind the context (unit tests), where letting it run unregistered is
+        // enough.
+        const running = pump();
+        try {
+          c.executionCtx.waitUntil(running);
+        } catch {
+          void running;
+        }
 
         const converting = conversion !== 'none';
-        return new Response(stream, {
+        return new Response(readable, {
           status: upstream.status,
           headers: {
             'Content-Type': converting

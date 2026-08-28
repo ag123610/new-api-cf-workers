@@ -21,6 +21,12 @@
  *   "no-usage-please" -> a long streamed reply that reports NO usage at all, so
  *                      the relay's own measurement of what was generated can be
  *                      checked against a flat fallback
+ *   "slow-stream-please" -> the frames are handed back one at a time with a delay
+ *                      between them instead of in a single write, which is the
+ *                      only way a client disconnect can land mid-stream. Sending
+ *                      everything at once let the relay finish reading before any
+ *                      abort could arrive, so nothing about disconnect handling
+ *                      was actually being exercised
  *   "echo-request"  -> the received path/headers/body, encoded *in the reply
  *                      text* so it survives protocol conversion and can be
  *                      asserted on without any server-side state
@@ -38,6 +44,19 @@
  */
 
 export const OA_USAGE = { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 };
+
+/**
+ * Split an SSE body back into individual `data:` frames.
+ *
+ * Used by the slow-stream path so each frame can be written separately. Keeps
+ * the blank-line terminator on every frame, because a client parses on it.
+ */
+export function splitFrames(sse) {
+  return sse
+    .split('\n\n')
+    .filter((f) => f.trim())
+    .map((f) => `${f}\n\n`);
+}
 
 /** Headers worth asserting on; the rest are runtime noise. */
 const KEEP_HEADERS = ['authorization', 'x-api-key', 'anthropic-version', 'content-type'];
@@ -198,6 +217,12 @@ export function handleOpenAI({ path, headers, body }) {
       })}\n\n`;
     }
     sse += 'data: [DONE]\n\n';
+    // A drip-fed stream keeps the connection open long enough for a client to
+    // hang up in the middle of it. Returned as frames plus a delay rather than
+    // one blob so both hosts (Node server and Worker) can pace it themselves.
+    if (want.includes('slow-stream-please')) {
+      return { status: 200, sseFrames: splitFrames(sse), frameDelayMs: 120 };
+    }
     return { status: 200, sse };
   }
 

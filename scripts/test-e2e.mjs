@@ -1250,5 +1250,74 @@ await test('a CIDR IP whitelist admits addresses in the range', async () => {
   }
 });
 
-console.log(`\n${passed} passed, ${failed} failed\n`);
+await test('a stream is billed even when the client stops reading', async () => {
+  // The bug this covers: the copy loop used to be a ReadableStream `pull`, which
+  // the CLIENT drives. An SDK that stops reading at the terminating frame — the
+  // normal behaviour of the OpenAI and Anthropic clients — never triggered the
+  // final iteration, so the request that had already run upstream was never
+  // billed and never written to the log. The user saw a successful reply with no
+  // log row and no quota deducted.
+  const res = await fetch(`${WORKER}/v1/chat/completions`, {
+    method: 'POST',
+    headers: relay(),
+    body: JSON.stringify({
+      model: OPENAI_MODEL,
+      stream: true,
+      messages: [{ role: 'user', content: 'stop reading me' }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const requestId = res.headers.get('x-oneapi-request-id');
+
+  // Read one chunk, then hang up without draining — exactly what an SDK does
+  // once it has seen everything it cares about.
+  const reader = res.body.getReader();
+  await reader.read();
+  await reader.cancel();
+
+  const { row } = await consumeLogFor(requestId, { attempts: 16 });
+  assert.equal(row.is_stream, 1);
+  assert.ok(row.quota > 0, `an abandoned stream was billed nothing: quota=${row.quota}`);
+});
+
+await test('a stream abandoned mid-answer is still billed and logged', async () => {
+  // Stricter than the test above: here the upstream is still sending when the
+  // caller disconnects. `writer.write()` on a readable nobody drains never
+  // settles and never rejects, so awaiting it hung the pump — the runtime
+  // reported "your Worker's code had hung" and the request again vanished from
+  // the log. The fix races every write against the request's AbortSignal.
+  const res = await fetch(`${WORKER}/v1/chat/completions`, {
+    method: 'POST',
+    headers: relay(),
+    body: JSON.stringify({
+      model: OPENAI_MODEL,
+      stream: true,
+      // Paces the upstream so the disconnect below genuinely lands mid-stream.
+      messages: [{ role: 'user', content: 'slow-stream-please no-usage-please' }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const requestId = res.headers.get('x-oneapi-request-id');
+
+  const reader = res.body.getReader();
+  await reader.read();
+  await reader.cancel();
+
+  const { row } = await consumeLogFor(requestId, { attempts: 24 });
+  assert.equal(row.is_stream, 1);
+  assert.ok(
+    row.quota > 0,
+    `a stream cut off mid-answer was billed nothing: quota=${row.quota}`
+  );
+  // What the upstream produced before the disconnect is what gets billed, and
+  // it must not fall back to the flat 1-token placeholder.
+  assert.ok(
+    row.completion_tokens > 1,
+    `nothing was measured for the part that did stream: completion=${row.completion_tokens}`
+  );
+});
+
+console.log(`
+${passed} passed, ${failed} failed
+`);
 process.exit(failed ? 1 : 0);

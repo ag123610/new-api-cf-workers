@@ -35,6 +35,29 @@ export default {
 
     const res = handle({ path: url.pathname, headers, body });
 
+    if (res.sseFrames) {
+      // Paced stream, so a caller can hang up part way through one. Written
+      // from a background task rather than a ReadableStream pull, because the
+      // point is to keep producing whether or not anyone is still reading.
+      const { readable, writable } = new TransformStream();
+      const writer = writable.getWriter();
+      const enc = new TextEncoder();
+      (async () => {
+        try {
+          for (const frame of res.sseFrames) {
+            await writer.write(enc.encode(frame));
+            await new Promise((r) => setTimeout(r, res.frameDelayMs ?? 100));
+          }
+          await writer.close();
+        } catch {
+          /* the relay hung up; nothing left to send */
+        }
+      })();
+      return new Response(readable, {
+        status: res.status,
+        headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+      });
+    }
     if (res.sse) {
       return new Response(res.sse, {
         status: res.status,
