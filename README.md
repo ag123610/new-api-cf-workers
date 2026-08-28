@@ -144,6 +144,27 @@ A remote run leaves test channels, tokens and consume-log rows in D1. Delete the
 afterwards, and add the test rows' quota back to the admin user, or the balance is
 off by however much the run spent.
 
+## Rebranding
+
+The dashboard name comes from the `SystemName` option at runtime, so setting it in
+Settings is enough for everything the app renders. Two strings are baked into the
+prebuilt bundle in `public/` instead — the pre-hydration `<title>` and the homepage
+hero — and `scripts/patch-public.mjs` is what rewrites them:
+
+```bash
+SITE_NAME="My Gateway" HERO_HEADLINE="..." npm run patch:web
+```
+
+Run it after `npm run fetch:web`, which replaces `public/` wholesale. The patches
+are idempotent and fail loudly if upstream changed the bundle.
+
+If you customise those two files and do not want the edits in your own commits:
+
+```bash
+git update-index --skip-worktree public/index.html \
+  public/static/js/async/6357.1e7c28168f.js
+```
+
 ## Free-tier limits
 
 The binding constraint is **D1 rows written: 100,000 per day**. One relay call
