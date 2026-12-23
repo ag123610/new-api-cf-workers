@@ -973,7 +973,7 @@ export async function relayRequest(c: AppContext, format: RelayFormat = 'openai'
     // client sending the newer spelling got a bare 400 from providers that only
     // implement `system`, with nothing it could act on.
     if (proto === 'openai') {
-      bodyText = normalizeSystemRole(bodyText);         if ((channelModel.resolveBaseUrl(ch, ChannelBaseURLs) || '').includes('generativelanguage.googleapis.com')) {           try {             const b = JSON.parse(bodyText) as Record<string, unknown>;             delete b.group;             delete b.frequency_penalty;             delete b.presence_penalty;             bodyText = JSON.stringify(b);           } catch { /* non-JSON body */ }         }
+      bodyText = normalizeSystemRole(bodyText);         if (['generativelanguage.googleapis.com','integrate.api.nvidia.com','openrouter.ai'].some((h) => (channelModel.resolveBaseUrl(ch, ChannelBaseURLs) || '').includes(h))) {           try {             const b = JSON.parse(bodyText) as Record<string, unknown>;             delete b.group;             delete b.frequency_penalty;             delete b.presence_penalty;             bodyText = JSON.stringify(b);           } catch { /* non-JSON body */ }         }
     }
 
     // Ask an OpenAI-protocol upstream to report usage on its stream. Without
