@@ -57,7 +57,7 @@ function joinUrl(base: string, path: string): string {
   if (b.endsWith('/v1') && p.startsWith('/v1/')) {
     return b + p.slice(3);
   }
-  return b + p;
+  if (b.includes('generativelanguage.googleapis.com') && p.startsWith('/v1/')) {     if (b.endsWith('/v1beta')) return b + '/openai' + p.slice(3);     if (b.endsWith('/v1beta/openai')) return b + p.slice(3);     if (!b.includes('/v1beta')) return b + '/v1beta/openai' + p.slice(3);   }   return b + p;
 }
 
 function guardUpstreamUrl(env: Env, url: string): string | null {
@@ -973,7 +973,7 @@ export async function relayRequest(c: AppContext, format: RelayFormat = 'openai'
     // client sending the newer spelling got a bare 400 from providers that only
     // implement `system`, with nothing it could act on.
     if (proto === 'openai') {
-      bodyText = normalizeSystemRole(bodyText);
+      bodyText = normalizeSystemRole(bodyText);         if ((channelModel.resolveBaseUrl(ch, ChannelBaseURLs) || '').includes('generativelanguage.googleapis.com')) {           try {             const b = JSON.parse(bodyText) as Record<string, unknown>;             delete b.group;             delete b.frequency_penalty;             delete b.presence_penalty;             bodyText = JSON.stringify(b);           } catch { /* non-JSON body */ }         }
     }
 
     // Ask an OpenAI-protocol upstream to report usage on its stream. Without
